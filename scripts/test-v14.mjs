@@ -1,0 +1,193 @@
+import assert from 'node:assert/strict';
+import {newState,change,derive,statement,payroll,depreciation,sessionState,sessions,referenceEvents,overdueBalances,deliveryReminders,filterReminder,demoState} from '../worker/index.js';
+const today=new Date().toLocaleDateString('en-CA',{timeZone:'Asia/Karachi'});
+const dayBefore=new Date(Date.parse(today)-86400000).toISOString().slice(0,10);
+const dayAfter=new Date(Date.parse(today)+86400000).toISOString().slice(0,10);
+let s=newState(), date='2026-10-10';
+const put=a=>s=change(s,{date,...a});
+put({type:'customer',name:'Monthly A',price:100,billing:'Monthly',openDue:0});
+put({type:'customer',name:'Daily B',price:100,billing:'Per delivery',reminderDays:['Monday','Wednesday']});
+put({type:'worker',name:'Worker'});
+const [a,b]=s.customers.map(c=>c.id),w=s.workers[0].id;
+put({type:'stock',operation:'Add filled',qty:30});
+const stockId=s.events.at(-1).id;
+put({type:'load',worker:w,qty:10});
+put({type:'delivery',worker:w,customer:a,qty:3,returned:0,price:100,paid:0});
+const delivery=s.events.at(-1);
+put({type:'delivery',customer:b,qty:2,returned:0,price:100,paid:0});
+put({type:'payment',customer:a,amount:100,method:'Bank transfer'});
+put({type:'deposit',customer:a,amount:500});
+put({type:'asset',name:'Pump',cost:12000,residual:0,life:2});
+put({type:'filterReplace'});
+put({type:'settings',name:'Test',price:100,refillPrice:60,filterInterval:30,dueDay:10});
+put({type:'invoice',month:'2026-10',customer:a,date:'2026-10-31'});
+const invoice=s.events.at(-1);
+put({type:'closeDay',cash:500,date:'2026-10-31'});
+const closure=s.events.at(-1);
+put({type:'payment',customer:a,amount:50,method:'Cash',date:'2026-11-11'});
+let overdue=overdueBalances(s,'2026-11-12');
+assert.equal(overdue.find(x=>x.id===a).amount,150);
+assert.equal(overdue.find(x=>x.id===b).amount,200);
+put({type:'paymentReminder',customer:a,kind:'snooze',date:'2026-11-12',until:'2026-11-15'});
+assert.equal(overdueBalances(s,'2026-11-13').find(x=>x.id===a).hidden,true);
+assert.equal(overdueBalances(s,'2026-11-15').find(x=>x.id===a).hidden,false);
+put({type:'deliveryReminder',customer:b,kind:'snooze',date:'2026-11-16',until:'2026-11-19'});
+assert.equal(deliveryReminders(s,'2026-11-18').length,0);
+assert.equal(deliveryReminders(s,'2026-11-19')[0].id,b);
+put({type:'deliveryReminder',customer:b,kind:'done',date:'2026-11-19'});
+assert.equal(deliveryReminders(s,'2026-11-19').length,0);
+assert.equal(filterReminder(s,'2026-11-09').remaining,0);
+assert.equal(filterReminder(s,'2026-11-10').remaining,-1);
+const before=structuredClone(s);
+assert.throws(()=>put({type:'correction',target:stockId,mode:'void',reason:'Incorrect stock'}),/downstream|negative/);
+assert.deepEqual(s,before);
+assert.throws(()=>put({type:'correction',target:delivery.id,mode:'correct',reason:'Actual price',fields:{price:150}}),/finalized/);
+put({type:'correction',date:'2026-11-19',target:delivery.id,mode:'correct',reason:'Actual receipt price',fields:{price:150},confirmSupersede:true});
+assert.equal(s.events.find(x=>x.id===delivery.id).price,100); // original immutable
+assert.equal(sessionState(s).events.find(x=>x.id===delivery.id).price,150);
+assert.deepEqual(s.events.at(-1).superseded.sort(),[invoice.id,closure.id].sort());
+assert.equal(derive(s).customers[a].due,300);
+assert.equal(sessionState(s).events.some(x=>x.id===invoice.id),false);
+assert.equal(sessionState(s).events.some(x=>x.id===closure.id),false);
+put({type:'invoice',date:'2026-11-19',month:'2026-10',customer:a});
+assert.equal(sessionState(s).events.filter(e=>e.type==='invoice').length,1);
+put({type:'closeDay',date:'2026-10-31',cash:500}); // correct date even with later payment
+assert.equal(sessionState(s).events.at(-1).expected,500);
+const oldEvents=structuredClone(s.events);
+const d=derive(s);
+const opening={stock:{full:20,empty:3,damaged:1,missing:0,lost:0},accounts:{Cash:100,'Bank transfer':200,JazzCash:0,EasyPaisa:0},customers:[{id:a,due:-25,bottles:3,deposit:500},{id:b,due:140,bottles:2,deposit:0}],workers:[{id:w,full:6,empty:0,cash:0,salaryDue:500}]};
+assert.throws(()=>put({type:'sessionStart',date:today,note:'Verified balance',confirmed:false,opening}),/Confirm/);
+assert.throws(()=>put({type:'sessionStart',date:today,note:'Verified balance',confirmed:true,opening:{...opening,customers:opening.customers.slice(1)}}),/every customer/);
+put({type:'sessionStart',date:today,note:'Verified opening balance',confirmed:true,opening});
+const marker=s.events.at(-1);
+assert.deepEqual(s.events.slice(0,-1),oldEvents);
+assert.equal(sessions(s).length,2);
+assert.equal(sessionState(s).events.length,0);
+assert.equal(derive(s).full,20);assert.equal(derive(s).shopCash,100);assert.equal(derive(s).customers[a].due,-25);assert.equal(derive(s).revenue,0);
+assert.equal(derive(sessionState(s,'original')).revenue,d.revenue);
+assert.equal(statement(s,a,today.slice(0,7)).balance,-25);assert.equal(payroll(s,w,today.slice(0,7)).remaining,500);
+assert.equal(referenceEvents(s).filter(x=>x.type==='asset').length,1);
+assert.ok(depreciation(s,today.slice(0,7))[0].monthly>0);
+assert.ok(filterReminder(s,today).last);
+assert.throws(()=>put({type:'undo',id:marker.id}),/cannot be undone/);
+assert.throws(()=>put({type:'correction',target:delivery.id,mode:'void',reason:'Archived entry'}),/active session/);
+assert.throws(()=>put({type:'payment',date:dayBefore,customer:b,amount:10}),/precedes/);
+assert.throws(()=>put({type:'fundOpening',date:today,amount:10}),/already verified/);
+put({type:'payment',date:today,customer:b,amount:100});
+assert.equal(derive(s).customers[b].due,40);
+put({type:'customer',name:'New customer',price:100,openDue:500});
+assert.equal(sessionState(s,'original').customers.length,2);
+assert.equal(derive(s).customers[s.customers.at(-1).id].due,500);
+assert.equal(derive(sessionState(s,'original')).customers[b].due,d.customers[b].due);
+assert.throws(()=>put({type:'sessionStart',date:today,note:'Duplicate session',confirmed:true,opening}),/new session/);
+console.log('PASS: overdue calculations and snooze, specific-day reminders, maintenance reminders, audited corrections with original retention, dependent validation, invoice/closing reissue, confirmed opening balances, archive isolation, cutover integrity and new entries.');
+
+// No invented trend for a single reading; real histories determine curve and gradient.
+const {readFileSync}=await import('node:fs');
+const plantSource=readFileSync(new URL('../worker/index.js',import.meta.url),'utf8');
+const panelSource=plantSource.slice(plantSource.indexOf('function plantPanel('),plantSource.indexOf('function payrollPanel(){'));
+const renderPlant=new Function('state','referenceEvents','today','filterReminder','esc','validDate','draft','workingDate','demoView',panelSource+';return plantPanel(draft,workingDate,demoView);');
+const validDate=v=>typeof v==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(v)&&Number.isFinite(Date.parse(v));
+const plantHtml=(readings,configured=true,draft={},workingDate='2026-12-26',demoView=false)=>{
+ const fixture=newState();
+ if(configured)Object.assign(fixture.settings,{tdsMin:100,tdsMax:300,phMin:6.5,phMax:8.5});
+ for(let i=0;i<readings.length;i++)fixture.events.push({id:'reading'+i,type:'plantReading',date:'2026-10-'+(10+i),tds:readings[i][0],ph:readings[i][1]});
+ const before=JSON.stringify(fixture);
+ const html=renderPlant(fixture,referenceEvents,()=> '2026-12-26',filterReminder,String,validDate,draft,workingDate,demoView);
+ assert.equal(JSON.stringify(fixture),before,'Rendering a draft must not change records');
+ return html;
+};
+const graphPaths=h=>Array.from(h.matchAll(/<path class="plant-line" d="([^"]+)"/g),m=>m[1]);
+assert.deepEqual(graphPaths(plantHtml([])),[]);
+const first=plantHtml([[151,7]]);
+assert.equal(graphPaths(first).length,0);
+assert.equal((first.match(/class="plant-point"/g)||[]).length,2);
+assert.equal((first.match(/class="pulse"/g)||[]).length,2);
+assert.ok(first.includes("Save another reading for the trend"));
+assert.equal((first.match(/gradientUnits="userSpaceOnUse"/g)||[]).length,2);
+assert.equal((first.match(/single reading level; not a historical trend/g)||[]).length,2);
+const flat=plantHtml([[151,7],[151,7]]);
+assert.equal(graphPaths(flat).length,2);
+assert.ok(graphPaths(flat).every(x=>/^M10 [0-9.]+ L280 [0-9.]+$/.test(x)));
+assert.ok(flat.includes('Unchanged readings'));
+assert.ok(!flat.includes('stroke-dasharray="5 4"'));
+assert.ok(flat.includes('color:#38bdf8">Within target'));
+const changed=plantHtml([[151,7],[550,9]]);
+assert.ok(graphPaths(changed).every(x=>x.includes('C145 ')));
+assert.ok(changed.includes('stop offset="0" stop-color="#38bdf8"'));
+assert.equal((changed.match(/color:#ff6677">Outside reference range/g)||[]).length,2);
+assert.ok(changed.includes('stop offset="1" stop-color="#ff6677"'));
+const mixed=plantHtml([[151,7],[550,9],[350,6.51],[151,7]]);
+assert.ok(mixed.includes('stop offset="0.3333333333333333" stop-color="#ff6677"'));
+assert.ok(mixed.includes('stop offset="0.6666666666666666" stop-color="#fbbf24"'));
+assert.ok(mixed.includes('stop offset="1" stop-color="#38bdf8"'));
+assert.ok(plantHtml([[101,6.51]]).includes('color:#fbbf24">Near target limit'));
+assert.ok(plantHtml([[151,7]],false).includes('color:#38bdf8">Within target'));
+console.log('PASS: plant chart empty, first reading, flat values, changing values, gradient coordinates, target status colours and unconfigured ranges.');
+
+const demo=demoState(),sample=referenceEvents(demo).filter(e=>e.type==='plantReading');
+assert.equal(sample.length,7);
+assert.equal(new Set(sample.map(e=>e.date)).size,7);
+assert.equal(referenceEvents(newState()).filter(e=>e.type==='plantReading').length,0);
+const demoGraph=renderPlant(demo,referenceEvents,()=>today,filterReminder,String,validDate,{},today,true);
+assert.equal(graphPaths(demoGraph).length,2);
+assert.ok(graphPaths(demoGraph).every(path=>path.includes('C')));
+assert.equal((demoGraph.match(/class="plant-point"/g)||[]).length,2);
+assert.equal((demoGraph.match(/class="pulse"/g)||[]).length,2);
+assert.ok(demoGraph.includes('stop-color="#ff6677"')&&demoGraph.includes('stop-color="#fbbf24"')&&demoGraph.includes('stop-color="#38bdf8"'));
+assert.ok(demoGraph.includes('color:#fbbf24">Above preferred range')&&demoGraph.includes('color:#38bdf8">Within target'));
+assert.equal(derive(demo).revenue,5010);
+console.log('PASS: sample-only seven-day plant trends, two single endpoint markers, status gradients, no seeded operational records and unchanged demo revenue.');
+
+// Both metrics have the same percentage-of-configured-span rule, but independent bounds.
+const dots=h=>Array.from(h.matchAll(/class="plant-point"[^>]*fill="([^"]+)"/g),m=>m[1]);
+const draftBase=[[190,7.4],[200,7.5]];
+const rising=plantHtml(draftBase,true,{tds:'280',ph:'8.1'});
+assert.deepEqual(dots(rising),['#fbbf24','#fbbf24']);
+assert.equal((rising.match(/>Sudden increase</g)||[]).length,2);
+assert.equal((rising.match(/>Unsaved preview</g)||[]).length,2);
+assert.equal((rising.match(/stop offset="1" stop-color="#fbbf24"\/>/g)||[]).length,2);
+assert.ok(graphPaths(rising).every(p=>p.includes('C')));
+const falling=plantHtml(draftBase,true,{tds:'120',ph:'6.9'});
+assert.deepEqual(dots(falling),['#fbbf24','#fbbf24']);
+assert.equal((falling.match(/>Sudden decrease</g)||[]).length,2);
+const out=plantHtml(draftBase,true,{tds:'550',ph:'5'});
+assert.deepEqual(dots(out),['#ff6677','#ff6677']);
+assert.equal((out.match(/>Outside reference range</g)||[]).length,2);
+assert.equal((out.match(/stop offset="1" stop-color="#ff6677"\/>/g)||[]).length,2);
+assert.deepEqual(dots(plantHtml(draftBase,true,{tds:'205',ph:'7.55'})),['#38bdf8','#38bdf8']);
+assert.deepEqual(dots(plantHtml([[350,9]],true,{tds:'200',ph:'7.5'})),['#38bdf8','#38bdf8']);
+assert.deepEqual(dots(plantHtml(draftBase,true,{tds:'280'})),['#fbbf24','#38bdf8']);
+const invalid=plantHtml(draftBase,true,{tds:'',ph:'15'});
+assert.deepEqual(graphPaths(invalid),graphPaths(plantHtml(draftBase)));
+assert.equal((invalid.match(/>Enter a valid reading</g)||[]).length,2);
+assert.ok(!invalid.includes('>Unsaved preview<'));
+assert.deepEqual(dots(plantHtml(draftBase,false,{tds:'280',ph:'8.1'})),['#fbbf24','#fbbf24']);
+assert.deepEqual(dots(plantHtml([[190,7.4],[270,8.0]])),['#fbbf24','#fbbf24']);
+assert.deepEqual(dots(plantHtml([[190,7.4],[270,8.0],[271,8.01]])),['#38bdf8','#38bdf8']);
+assert.ok(!plantHtml(draftBase,true,{tds:'200',ph:'7.5'}).includes('>Unsaved preview<'));
+console.log('PASS: independent live drafts, increase/decrease warnings, target breach, recovery, invalid inputs, saved history colors and immutable rendering.');
+
+// Research-backed shared thresholds work in every account without a configured target.
+for(const configured of [true,false]){
+ for(const [tds,ph,expected] of [
+  [300,7.5,['#38bdf8','#38bdf8']],
+  [301,6.5,['#fbbf24','#fbbf24']],
+  [500,8.5,['#fbbf24','#fbbf24']],
+  [500.01,8.51,['#ff6677','#ff6677']],
+  [200,6.49,['#38bdf8','#ff6677']],
+  [200,6.7,['#38bdf8','#38bdf8']]
+ ])assert.deepEqual(dots(plantHtml([[tds,ph]],configured)),expected);
+}
+assert.deepEqual(dots(plantHtml([[50,7.5]],false)),['#38bdf8','#38bdf8']);
+assert.deepEqual(dots(plantHtml([[50,7.5]],true)),['#fbbf24','#38bdf8']);
+const demoOnlyCopy=['Preview updates as you type. Save to record readings.','Target indicators are not a drinking-water safety assessment.'];
+for(const copy of demoOnlyCopy){
+ assert.ok(demoGraph.includes(copy));
+ assert.ok(!plantHtml([[200,7]],false).includes(copy));
+ assert.ok(!plantHtml([],true).includes(copy));
+}
+assert.ok(plantHtml([[200,7]],false).includes('Reference: 0–300 ppm'));
+assert.ok(plantHtml([[200,7]],true).includes('Target: 100–300 ppm'));
+assert.ok(plantHtml([[200,7]],false).includes('Reference: 6.5–8.5 pH'));
+console.log('PASS: common account thresholds, custom target preservation, boundaries and demo-only helper copy.');
