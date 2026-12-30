@@ -1,5 +1,9 @@
 # WaterOp-DMS | Water distribution management
 
+**Application URL:** Not yet confirmed for public use. [Source repository](https://github.com/JFUIX/WaterOp-DMS).
+
+The successful GitHub Pages workflow publishes repository content; it does not deploy the Cloudflare Worker application. The Cloudflare hosting metadata still contains `REPLACE_WITH_NEW_PROJECT_ID`, and no verified public service URL is recorded here. Do not treat the GitHub Pages project page as the running SaaS.
+
 Owner-operated, multi-tenant water distribution and refill shop SaaS. Customer accounts, delivery, shop refills, inventory, worker cash and bottle reconciliation, reporting and subscriptions. No worker login required.
 
 ## Detailed edition
