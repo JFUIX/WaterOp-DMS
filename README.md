@@ -41,3 +41,14 @@ The bound platform owner opens `/admin` directly after signing in with the confi
 - Support inspection is scoped to one business per request and audited before records are returned. Corrections are limited to the existing validated append-only correction workflow, require explicit confirmation, and record the actual administrator actor. Archived or inactive businesses cannot be corrected.
 - Access logs are authenticated application access observations (deduplicated within ten minutes), not provider login or failed-login events. Historical login activity before deployment is unavailable. Existing businesses are included even when they have no new access observation. The UI shows the latest 200 access, audit and manual receipt entries; retained records are not automatically deleted.
 - The admin interface is separate from the customer application, not a separate authentication provider. Do not reuse this worker on an untrusted gateway.
+
+### Cloudflare Workers (isolated deployment)
+
+Run `npm test && node scripts/test-cloudflare.mjs` before deploying. Apply migrations to the dedicated D1 database and deploy:
+
+```sh
+npx wrangler d1 migrations apply waterop-dms-db --remote
+npx wrangler deploy --config wrangler.jsonc
+```
+
+Configure Google OAuth web client credentials and an independent session secret in Worker runtime settings, not in GitHub. Use the exact HTTPS callback URL ending in `/oauth/callback`. Enable `MIGRATION_READY=1` only after the isolated database is initialized and Google configuration is verified. This fresh deployment does not copy existing tenant records.
