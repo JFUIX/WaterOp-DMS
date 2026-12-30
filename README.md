@@ -2,6 +2,12 @@
 
 Owner-operated, multi-tenant water distribution and refill shop SaaS. Customer accounts, delivery, shop refills, inventory, worker cash and bottle reconciliation, reporting and subscriptions. No worker login required.
 
+## Detailed edition
+
+Use the detailed edition to review deliveries, worker settlements and customer balances separately.
+
+For a local walkthrough, use a sample customer and record one delivery. Compare the outstanding balance and bottle count with the customer ledger before recording a payment. Keep this exercise on the disposable local database.
+
 ## Development and verification
 
 Use Node.js 24 and run:
